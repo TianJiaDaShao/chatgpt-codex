@@ -1,0 +1,10 @@
+__pycache__/
+config.json
+*.sqlite*
+formal-tunnel.json
+deployment.json
+.env
+.env.*
+*.log
+health.url
+state/
