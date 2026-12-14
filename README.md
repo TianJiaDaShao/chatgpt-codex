@@ -2,8 +2,6 @@
 
 在普通 ChatGPT 对话中把任务交给这台 Mac 上的 Codex。在官方 ChatGPT 桌面 App 的 Codex 左侧栏查看进度、追加指令、审批或停止。当前为个人单机部署。
 
-[打开「本机 Codex」插件](https://chatgpt.com/plugins/plugin_asdk_app_6b1bb6fb1c848191ba8e0f94b93151af) · [按标题交接验收](https://chatgpt.com/c/6b1bc099-17b8-83ea-aded-f8f0943208a6)
-
 ## 开始使用
 
 在普通 ChatGPT 对话中输入 `@本机 Codex`，选中插件，再描述任务。首次派发会自动创建一个无项目的 Codex 会话，打开官方桌面 App，并由桌面运行时执行任务。日常使用无需打开终端或输入密钥。
@@ -19,6 +17,14 @@
 标题有重名时，ChatGPT 会用工作目录和最近活动时间请你区分。找不到指定标题时会报告，不自动新建。已归档的会话可以查询，恢复后才可续派。你不需要知道 Thread ID。
 
 新会话默认无项目，避免继承其他项目的预设。全局 Codex 配置仍然生效。需要归组时，可以在官方桌面侧栏把会话拖进项目。
+
+## v0.2.0 任务与附件回传
+
+普通任务派发后最多等 6 秒获取结果。长任务可以继续查询。启用 Ego 后，派发指令包含「回传」「截图」「附件」「截屏」或 `screenshot` 时，桥接会生成专用交付目录和回执码。可直接说「请截图并回传，收到后比较两个页面」。请让 ChatGPT 在回复中单独一行保留完整的 `CX` 回执码。
+
+本机每 30 秒检查一次。任务完成后，Ego 用同一账号搜索回执码，匹配唯一对话，再以你的身份发送最终回复和交付目录中的文件。结果正文最多 12,000 字符。请只在你同意自动发送的个人账号启用。已实测 PNG 上传与识图。每次最多 4 个文件、合计 20 MiB，其他允许格式为 JPEG、WebP、PDF、DOCX、XLSX、PPTX、TXT 和 CSV，尚未逐项验收。
+
+对话须可搜索。若回执缺失、匹配不唯一或同一回合混入人工指令，自动交付可能停止。若发送后无法确认，状态为 `uncertain`，请查看原对话，程序不会自动重发。交付副本保留在 `state/outbox`，确认收到后可清理对应目录。
 
 ## 查看进度与接管
 
@@ -39,6 +45,8 @@
 
 ## 本机部署
 
+本机部署可在 `config.json` 中设置 `"new_thread_full_access": true`，让桥接新建的线程采用无文件沙箱和不请求终端审批的权限。此选项默认关闭，仅适用于信任对话发起方的个人部署。修改后重启桥接服务，设置仅应用于新建线程。
+
 正式插件使用独立的 OpenAI Secure MCP Tunnel **Codex Personal Bridge**。专用运行密钥保存在 macOS 登录钥匙串，仅授予 Tunnels Read 和 Use。本机服务监听动态回环诊断端口。正式插件没有在公网暴露本机服务端口。
 
 | 项目 | 位置 |
@@ -49,6 +57,27 @@
 | Python 服务入口 | `service.py` |
 | 队列与只读历史适配 | `scheduler.py` |
 | 用户级安装脚本 | `macos/install-local.py` |
+
+### 安装与升级
+
+首次安装需要 macOS、官方 ChatGPT 桌面 App、Xcode 命令行工具、个人 Secure MCP Tunnel 及官方签名的隧道客户端。在仓库根目录运行以下命令，替换客户端路径和隧道 ID。随后在 ChatGPT 使用自己的隧道注册插件。
+
+```sh
+root="$HOME/Library/Application Support/ChatGPT Codex Bridge"
+python3 macos/install-local.py --client /path/to/tunnel-client --tunnel-id tunnel_YOUR_ID
+/bin/zsh "$root/set-runtime-key.zsh"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.chatgpt-codex.bridge.plist"
+```
+
+已有 v0.1 部署请在没有任务派发时从新版源码目录执行以下命令，沿用原配置、钥匙串和任务记录。
+
+```sh
+root="$HOME/Library/Application Support/ChatGPT Codex Bridge"
+cp scheduler.py service.py protocol.py delivery.py deliver.js "$root/"
+launchctl kickstart -k "gui/$(id -u)/local.chatgpt-codex.bridge"
+```
+
+可选的自动回传需要 `~/.local/bin/ego-browser`，Ego 中须已登录发起任务的 ChatGPT 账号。在安装目录的 `config.json` 中保留 `state_dir` 并添加 `"ego_delivery": true`，重启桥接。首次启用时运行 `python3 macos/install-delivery.py`。停用时将该选项改为 `false` 并重启桥接，执行 `launchctl bootout "gui/$(id -u)/local.chatgpt-codex.delivery"`，再移除 `~/Library/LaunchAgents/local.chatgpt-codex.delivery.plist`。
 
 ### 查看或重启服务
 
@@ -67,13 +96,7 @@ python3 -m unittest -v
 
 ### 停用和卸载
 
-1. 在 ChatGPT 移除个人「本机 Codex」插件。
+1. 若已启用自动回传，先按上文停用。在 ChatGPT 移除个人「本机 Codex」插件。
 2. 在 OpenAI Platform 撤销专用运行密钥并删除专用隧道。
 3. 用 `launchctl bootout "gui/$(id -u)/local.chatgpt-codex.bridge"` 停止当前登录会话的服务，再移除对应 plist。
 4. 用安装目录中的 `keychain-key delete` 清除专用钥匙串项目。备份需要保留的绑定、工作目录和日志，再移除安装目录。桌面会话仍由官方 App 管理。
-
-## 验收记录
-
-- [正式版派发和结果读回](https://chatgpt.com/c/6b1bb71b-9fc8-83ea-aba4-8e92f98e3f98)
-- [默认无项目、同会话续派及显式新建](https://chatgpt.com/c/6b1bb543-a430-83ea-b591-fc4951d98774)
-- [按标题读取既有会话并续派测试线程](https://chatgpt.com/c/6b1bc099-17b8-83ea-aded-f8f0943208a6)

@@ -141,12 +141,15 @@ def ledger(sql, params=(), *, query=False):
         return dict(row) if query and (row := cursor.fetchone()) else None
 
 
-def bootstrap_thread(cwd):
+def bootstrap_thread(cwd, *, full_access=False):
     """Create a persistent thread with a fixed readiness turn, never the user task."""
     label = uuid.uuid4().hex[:6]
     prompt = (f"ChatGPT 派发会话 {label}。这是初始化标记。"
               "只回复 CODEX_THREAD_READY，不要调用工具、读取或更改文件。")
-    argv = [BINARY, "-C", cwd, "exec", "--skip-git-repo-check", "--json", prompt]
+    argv = [BINARY, "-C", cwd]
+    if full_access:
+        argv.extend(["-c", 'approval_policy="never"', "-s", "danger-full-access"])
+    argv.extend(["exec", "--skip-git-repo-check", "--json", prompt])
     result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                             text=True, timeout=45)
     events = []

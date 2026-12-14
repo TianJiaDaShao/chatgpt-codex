@@ -58,7 +58,7 @@ class Probe:
             result = {
                 "protocolVersion": client_version if client_version in VERSIONS else "2025-11-25",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "local-codex-dispatch", "version": "0.1.0"},
+                "serverInfo": {"name": "local-codex-dispatch", "version": "0.2.0"},
             }
         elif method == "ping":
             result = {}

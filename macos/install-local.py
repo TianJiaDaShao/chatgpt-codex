@@ -25,7 +25,7 @@ if root.exists() or plist.exists():
     args.error("A local deployment already exists. Preserve its state and review it before updating.")
 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(options.client)], check=True)
 root.mkdir(mode=0o700, parents=True)
-for name in ("scheduler.py", "service.py", "protocol.py"):
+for name in ("scheduler.py", "service.py", "protocol.py", "delivery.py", "deliver.js"):
     shutil.copy2(source / name, root / name)
 for name in ("run-managed.py", "set-runtime-key.zsh"):
     shutil.copy2(source / "macos" / name, root / name)

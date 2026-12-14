@@ -11,6 +11,7 @@ import time
 import uuid
 
 import scheduler
+import delivery
 from protocol import Probe, serve_stdio
 
 
@@ -31,13 +32,18 @@ def tool(name, description, properties, required, read_only=False):
 HANDLE = string("Opaque binding_id returned by this tool. Never reuse IDs from another ChatGPT conversation.")
 REQUEST = string("Unique ID for this user request. Reuse the same ID when retrying that request.")
 TITLE = string("Existing Codex conversation title supplied by the user.")
+RESULT_WAIT_SECONDS = 6
+ACTIVE_TASK_STATUSES = {"queued", "running", "unknown"}
+
 THREAD_REF = string("Internal reference returned by title search; only use it after the user disambiguates by title, directory or time. Never ask the user for an ID.")
 TOOLS = [
     tool("send_to_codex", "Send an explicit user task. New threads are standalone; never ask the user to select a project. "
          "Keep the returned binding_id in this conversation. Set new_thread only when explicitly requested. "
          "When the user names an existing conversation, pass title. Never create a new thread as a fallback "
          "for an unmatched or ambiguous title. A successful title handoff rebinds this ChatGPT conversation. "
-         "The service creates and opens the thread automatically. Report desktop_thread_unavailable or "
+         "The service creates and opens the thread automatically. If the result is available, use it and continue the user’s task. "
+         "If the task is queued, running, or unknown with a task_id, call codex_task with the returned IDs before replying "
+         "whenever the user needs its result or a later step depends on it. Report desktop_thread_unavailable or "
          "creation_unconfirmed as failure to submit; never silently retry with a new request_id.",
          {"request_id": REQUEST, "prompt": string("The actual user-authorized Codex task"),
           "binding_id": HANDLE, "new_thread": {"type": "boolean"}, "title": TITLE,
@@ -50,16 +56,20 @@ TOOLS = [
          "If a title is ambiguous, use its returned candidates to ask the user which conversation they mean.",
          {"title": TITLE, "thread_ref": THREAD_REF}, ["title"], True),
     tool("codex_task", "Look up the status and result of the Task ID from this conversation. "
-         "Report awaiting_desktop_send or interrupted honestly; never silently resubmit.",
+         "Waits briefly while Codex is working. Use the returned result to continue any requested next steps. "
+         "If still queued or running and the user needs the result, check again while this turn is active. "
+         "If the task needs user action, the status is unknown, or it was interrupted, report that; never silently resubmit.",
          {"binding_id": HANDLE, "task_id": string("Task ID returned by send_to_codex")},
          ["binding_id", "task_id"], True),
 ]
 
 
 class Service:
-    def __init__(self, state, native=scheduler, opener=None):
+    def __init__(self, state, native=scheduler, opener=None, *, new_thread_full_access=False, ego_delivery=False):
         self.state = state
         self.native = native
+        self.ego_delivery = ego_delivery
+        self.new_thread_full_access = new_thread_full_access
         self.opener = opener or (lambda url: subprocess.run(["/usr/bin/open", url],
                                                              check=True, timeout=10))
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -141,7 +151,7 @@ class Service:
         return {"status": "found" if turns else "history_unavailable",
                 "session": row, "turns": turns}
 
-    def send(self, request_id, prompt, new_thread=False, binding_id=None, title=None, thread_ref=None):
+    def send(self, request_id, prompt, new_thread=False, binding_id=None, title=None, thread_ref=None, *, wait=False):
         if not prompt.strip() or len(prompt.encode()) > 7000:
             raise ValueError("指令需为非空且不超过 7000 个 UTF-8 字节。")
         with self.write() as db:
@@ -191,7 +201,7 @@ class Service:
         if create:
             try:
                 Path(root).mkdir(mode=0o700, parents=True)
-                thread = self.native.bootstrap_thread(root)
+                thread = self.native.bootstrap_thread(root, full_access=self.new_thread_full_access)
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 result["status"] = "creation_unconfirmed"
                 with self.write() as db:
@@ -206,13 +216,32 @@ class Service:
         if not self.attach(thread):
             result["status"] = "desktop_thread_unavailable"
         else:
+            if self.ego_delivery and any(word in prompt for word in ("回传", "截图", "附件", "截屏", "screenshot")):
+                result["delivery_token"], prompt = delivery.prepare(self.state, prompt)
+                delivery.receipt(result)
             task = self.native.dispatch_task(thread, prompt)
             result.update(status=task["status"], task_id=task["task_id"], queue_id=task.get("queue_id"))
         with self.write() as db:
             self.save_request(db, request_id, result)
+        if wait and not result.get("delivery_token") and result.get("task_id") and result["status"] in ACTIVE_TASK_STATUSES | {"completed"}:
+            observed = self.wait_for_result(result["task_id"])
+            result["status"] = observed["status"]
+            if observed["status"] not in ACTIVE_TASK_STATUSES:
+                result["result"] = observed.get("result")
         return result
 
-    def status(self, binding_id, task_id):
+    def wait_for_result(self, task_id):
+        deadline = time.monotonic() + RESULT_WAIT_SECONDS
+        data = self.native.get_task_result(task_id)
+        while data["status"] in ACTIVE_TASK_STATUSES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+            data = self.native.get_task_result(task_id)
+        return data
+
+    def status(self, binding_id, task_id, *, wait=False):
         with self.write() as db:
             owned = db.execute("SELECT 1 FROM requests WHERE binding=? AND task=?",
                                (binding_id, task_id)).fetchone()
@@ -222,7 +251,7 @@ class Service:
             row = self.refresh(db, row)
             if row["pending"] == task_id:
                 return {"status": "awaiting_desktop_send", "task_id": task_id}
-        data = self.native.get_task_result(task_id)
+        data = self.wait_for_result(task_id) if wait else self.native.get_task_result(task_id)
         return {key: data.get(key) for key in ("task_id", "thread_id", "turn_id", "status", "result")}
 
 
@@ -253,7 +282,7 @@ class Server(Probe):
                     raise ValueError(f"参数 {key} 格式无效。")
             handler = getattr(self.service, {"send_to_codex": "send", "codex_task": "status",
                               "find_codex_sessions": "find", "read_codex_session": "read_session"}[params["name"]])
-            result = handler(**args)
+            result = handler(**args, wait=True) if params["name"] in {"codex_task", "send_to_codex"} else handler(**args)
             content = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
         except (StopIteration, KeyError, TypeError, ValueError) as error:
             content = {"isError": True, "content": [{"type": "text", "text": str(error) or "工具参数无效。"}]}
@@ -273,4 +302,8 @@ if __name__ == "__main__":
         sys.exit("State directory must be outside the official Codex home.")
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     scheduler.LEDGER = state / "tasks.sqlite3"
-    serve_stdio(Server(Service(state)))
+    full_access = config.get("new_thread_full_access", False)
+    if type(full_access) is not bool:
+        sys.exit("new_thread_full_access must be a boolean.")
+    serve_stdio(Server(Service(state, new_thread_full_access=full_access,
+                               ego_delivery=config.get("ego_delivery") is True)))

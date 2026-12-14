@@ -14,7 +14,7 @@ class FakeNative:
         self.roots = []
         self.named = []
 
-    def bootstrap_thread(self, root):
+    def bootstrap_thread(self, root, *, full_access=False):
         self.roots.append(Path(root))
         thread = f"native-{len(self.threads) + 1}"
         self.threads.append(thread)
