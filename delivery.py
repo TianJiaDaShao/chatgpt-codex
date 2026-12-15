@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 import subprocess
 import tempfile
 import time
@@ -61,6 +62,16 @@ def stage(folder, temp):
     return files
 
 
+def browser_status(proc):
+    # Ego may route console.log to stderr when reading a script from stdin.
+    statuses = {line.strip() for output in (proc.stdout, proc.stderr)
+                for line in output.splitlines()
+                if line.strip() in {"sent", "retry", "blocked", "uncertain"}}
+    if proc.returncode or len(statuses) != 1:
+        return "uncertain"
+    return statuses.pop()
+
+
 def run(state, ego):
     scheduler.LEDGER = state / "tasks.sqlite3"
     bindings = state / "bindings.sqlite"
@@ -102,10 +113,14 @@ def run(state, ego):
                     encoded = base64.b64encode(json.dumps(payload).encode()).decode()
                     script = Path(__file__).with_name("deliver.js").read_text()
                     proc = subprocess.run([ego, "nodejs"], text=True, capture_output=True,
-                                          input=script.replace("__PAYLOAD__", encoded), timeout=150)
-                    for line in proc.stdout.splitlines():
-                        if line in ("sent", "retry", "blocked", "uncertain"):
-                            status = line
+                                          input=script.replace("__PAYLOAD__", encoded), timeout=480)
+                    status = browser_status(proc)
+                    if status != "sent":
+                        error = re.search(r"\[error\] (\w+)", proc.stderr)
+                        reason = error.group(1) if error else "unconfirmed"
+                        phase = re.search(r"(?m)^delivery_phase=([a-z_]+)$", proc.stdout + "\n" + proc.stderr)
+                        step = phase.group(1) if phase else "startup"
+                        print(f"delivery {task} {status} {step} {reason}", file=sys.stderr)
             except (ValueError, OSError):
                 status = "blocked"
             except subprocess.TimeoutExpired:

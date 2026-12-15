@@ -38,6 +38,7 @@ ACTIVE_TASK_STATUSES = {"queued", "running", "unknown"}
 THREAD_REF = string("Internal reference returned by title search; only use it after the user disambiguates by title, directory or time. Never ask the user for an ID.")
 TOOLS = [
     tool("send_to_codex", "Send an explicit user task. New threads are standalone; never ask the user to select a project. "
+         "If delivery_token is returned, print it verbatim on its own line in your final response and wait for delivery. "
          "Keep the returned binding_id in this conversation. Set new_thread only when explicitly requested. "
          "When the user names an existing conversation, pass title. Never create a new thread as a fallback "
          "for an unmatched or ambiguous title. A successful title handoff rebinds this ChatGPT conversation. "
@@ -216,7 +217,7 @@ class Service:
         if not self.attach(thread):
             result["status"] = "desktop_thread_unavailable"
         else:
-            if self.ego_delivery and any(word in prompt for word in ("回传", "截图", "附件", "截屏", "screenshot")):
+            if self.ego_delivery:
                 result["delivery_token"], prompt = delivery.prepare(self.state, prompt)
                 delivery.receipt(result)
             task = self.native.dispatch_task(thread, prompt)

@@ -47,6 +47,22 @@ class FakeNative:
 
 
 class ProductTest(unittest.TestCase):
+    def test_plain_text_delivery_without_keywords(self):
+        with TemporaryDirectory() as tmp:
+            native = FakeNative()
+            app = Service(Path(tmp), native, lambda url: native.loaded.add(url.split("/")[-1]),
+                          ego_delivery=True)
+            first = app.send("one", "核实当前进度", wait=True)
+            again = app.send("one", "核实当前进度", wait=True)
+            self.assertEqual(first, again)
+            follow = app.send("two", "继续", binding_id=first["binding_id"], wait=True)
+            self.assertEqual(first["thread_id"], follow["thread_id"])
+            self.assertNotEqual(first["delivery_token"], follow["delivery_token"])
+            for task in (first, follow):
+                token = task["delivery_token"]
+                self.assertIn(token, task["delivery_instruction"])
+                self.assertTrue((Path(tmp) / "outbox" / token).is_dir())
+
     def test_first_followup_retry_and_explicit_new(self):
         with TemporaryDirectory() as tmp:
             project = Path(tmp)

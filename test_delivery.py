@@ -1,12 +1,22 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import delivery
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_ego_status_streams(self):
+        for status in ("retry", "sent", "blocked", "uncertain"):
+            for out, err in [(status, ""), ("", status + "\n\n")]:
+                self.assertEqual(delivery.browser_status(CompletedProcess([], 0, out, err)), status)
+        for proc in (CompletedProcess([], 0, "sent", "retry"),
+                     CompletedProcess([], 1, "", "retry"),
+                     CompletedProcess([], 0, "", "")):
+            self.assertEqual(delivery.browser_status(proc), "uncertain")
+
     def test_start_before_first_dispatch(self):
         with TemporaryDirectory() as tmp, patch.object(delivery.scheduler, "LEDGER"):
             delivery.run(Path(tmp), "unused")
